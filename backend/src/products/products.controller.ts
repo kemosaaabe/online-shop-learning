@@ -8,7 +8,6 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { PositiveIntPipe } from '../common/pipes/positive-int.pipe.js';
 import { PositiveBigintPipe } from '../common/pipes/positive-bigint.pipe.js';
 import { AdminGuard } from '../auth/guards/admin.guard.js';
 import { ProductsService } from './products.service.js';
@@ -61,7 +60,7 @@ export class ProductsController {
   @UseGuards(AdminGuard)
   @Patch(':id')
   updateProduct(
-    @Param('id', PositiveIntPipe) productId: number,
+    @Param('id', PositiveBigintPipe) productId: string,
     @Body({ schema: updateProductSchema }) productDto: UpdateProductDto,
   ) {
     return this.productsService.updateProduct(productId, productDto);

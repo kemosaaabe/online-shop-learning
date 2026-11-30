@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DatabaseError } from 'pg';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 import { DatabaseService } from '../database/database.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type {
@@ -121,26 +121,32 @@ export class ProductsService {
 
   async createProduct(productDto: CreateProductDto) {
     try {
-      const { rows: createdProduct } =
-        await this.databaseService.makeQuery<ProductResponse>(
-          `
-        INSERT INTO shop.products (name, description, price, stock, category_id)
-        VALUES
-          ($1, $2, $3, $4, $5)
-        RETURNING id, name, price, stock
-        `,
-          [
-            productDto.name,
-            productDto.description,
-            productDto.price,
-            productDto.stock,
-            productDto.categoryId,
-          ],
-        );
+      const createdProduct = await this.prisma.client.product.create({
+        data: {
+          name: productDto.name,
+          description: productDto.description,
+          price: productDto.price,
+          stock: productDto.stock,
+          categoryId: productDto.categoryId,
+        },
+        select: {
+          id: true,
+          name: true,
+          price: true,
+          stock: true,
+        },
+      });
 
-      return createdProduct[0];
+      return {
+        ...createdProduct,
+        id: createdProduct.id.toString(),
+        price: createdProduct.price.toFixed(2),
+      };
     } catch (error: unknown) {
-      if (error instanceof DatabaseError && error.code === '23503') {
+      if (
+        error instanceof PrismaClientKnownRequestError &&
+        error.code === 'P2003'
+      ) {
         throw new BadRequestException('Указанная категория не существует');
       }
 
@@ -148,48 +154,42 @@ export class ProductsService {
     }
   }
 
-  async updateProduct(productId: number, productDto: UpdateProductDto) {
-    const params: unknown[] = [productId];
-    const assignments: string[] = [];
-
-    const fieldValues = {
-      name: productDto.name,
-      description: productDto.description,
-      price: productDto.price,
-      stock: productDto.stock,
-      category_id: productDto.categoryId,
-    };
-
-    for (const [col, value] of Object.entries(fieldValues)) {
-      if (value === undefined) {
-        continue;
-      }
-
-      const paramIndex = params.push(value);
-      assignments.push(`${col} = $${paramIndex}`);
-    }
-
+  async updateProduct(productId: string, productDto: UpdateProductDto) {
     try {
-      const { rows: updatedProduct } =
-        await this.databaseService.makeQuery<ProductResponse>(
-          `
-          UPDATE shop.products
-          SET ${assignments.join(',')}
-          WHERE id = $1
-            AND is_active = TRUE
-          RETURNING id, name, price, stock
-          `,
-          params,
-        );
+      const updatedProduct = await this.prisma.client.product.update({
+        data: {
+          name: productDto.name,
+          description: productDto.description,
+          price: productDto.price,
+          stock: productDto.stock,
+          categoryId: productDto.categoryId,
+        },
+        where: {
+          id: BigInt(productId),
+          isActive: true,
+        },
+        select: {
+          id: true,
+          name: true,
+          price: true,
+          stock: true,
+        },
+      });
 
-      if (updatedProduct.length === 0) {
-        throw new NotFoundException();
-      }
-
-      return updatedProduct[0];
+      return {
+        ...updatedProduct,
+        id: updatedProduct.id.toString(),
+        price: updatedProduct.price.toFixed(2),
+      };
     } catch (error: unknown) {
-      if (error instanceof DatabaseError && error.code === '23503') {
-        throw new BadRequestException('Указанная категория не существует');
+      if (error instanceof PrismaClientKnownRequestError) {
+        if (error.code === 'P2025') {
+          throw new NotFoundException();
+        }
+
+        if (error.code === 'P2003') {
+          throw new BadRequestException('Указанная категория не существует');
+        }
       }
 
       throw error;
