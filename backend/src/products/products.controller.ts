@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { PositiveIntPipe } from '../common/pipes/positive-int.pipe.js';
+import { PositiveBigintPipe } from '../common/pipes/positive-bigint.pipe.js';
 import { AdminGuard } from '../auth/guards/admin.guard.js';
 import { ProductsService } from './products.service.js';
 import {
@@ -45,7 +46,7 @@ export class ProductsController {
   }
 
   @Get(':id')
-  getProduct(@Param('id', PositiveIntPipe) productId: number) {
+  getProduct(@Param('id', PositiveBigintPipe) productId: string) {
     return this.productsService.getProduct(productId);
   }
 

@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseError } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import type {
   ProductCursorResponse,
   ProductResponse,
@@ -21,7 +22,10 @@ import { getProductsCursorItems } from './libs/index.js';
 
 @Injectable()
 export class ProductsService {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   async getProducts(query: GetProductsDto) {
     const offset = (query.page - 1) * query.limit;
@@ -90,26 +94,29 @@ export class ProductsService {
     return getProductsCursorItems(productsList, query.limit);
   }
 
-  async getProduct(productId: number) {
-    const { rows: product } =
-      await this.databaseService.makeQuery<ProductResponse>(
-        `SELECT
-          id,
-          name,
-          price,
-          stock
-        FROM shop.products
-        WHERE is_active = TRUE
-          AND id = $1
-        `,
-        [productId],
-      );
+  async getProduct(productId: string) {
+    const product = await this.prisma.client.product.findUnique({
+      where: {
+        id: BigInt(productId),
+        isActive: true,
+      },
+      select: {
+        id: true,
+        name: true,
+        price: true,
+        stock: true,
+      },
+    });
 
-    if (product.length === 0) {
+    if (!product) {
       throw new NotFoundException();
     }
 
-    return product[0];
+    return {
+      ...product,
+      id: product.id.toString(),
+      price: product.price.toFixed(2),
+    };
   }
 
   async createProduct(productDto: CreateProductDto) {
