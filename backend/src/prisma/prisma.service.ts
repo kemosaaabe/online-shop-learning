@@ -16,6 +16,7 @@ export class PrismaService {
     const adapter = new PrismaPg(
       {
         connectionString: databaseUrl,
+        options: '-c timezone=UTC',
       },
       { schema: 'shop' },
     );

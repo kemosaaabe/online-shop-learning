@@ -11,7 +11,7 @@ export type OrderStatus =
 
 export interface Order {
   id: string;
-  status: OrderStatus;
+  status: string;
   created_at: Date;
   total_sum: string;
   address: string;
@@ -32,7 +32,7 @@ export interface UserOrderItems {
 
 export interface UserOrder extends GetUserOrdersResponse {
   id: string;
-  status: OrderStatus;
+  status: string;
   createdAt: Date;
   totalSum: string;
   address: string;
