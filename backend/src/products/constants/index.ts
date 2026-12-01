@@ -13,6 +13,6 @@ export const productSortColumns = {
 } as const;
 
 export const productSortDirections = {
-  asc: 'ASC',
-  desc: 'DESC',
+  asc: 'asc',
+  desc: 'desc',
 } as const;
