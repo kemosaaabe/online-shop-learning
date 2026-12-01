@@ -154,9 +154,9 @@ export class ProductsService {
         data: {
           name: productDto.name ?? Prisma.skip,
           description:
-            productDto.description === undefined
-              ? Prisma.skip
-              : productDto.description,
+            productDto.description === null
+              ? null
+              : (productDto.description ?? Prisma.skip),
           price: productDto.price ?? Prisma.skip,
           stock: productDto.stock ?? Prisma.skip,
           categoryId: productDto.categoryId ?? Prisma.skip,
