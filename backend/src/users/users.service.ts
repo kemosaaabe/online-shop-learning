@@ -4,21 +4,13 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { DatabaseService } from '../database/database.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type {
-  UserCreate,
-  UserLoginAuthResponse,
-  UserGetMeResponse,
-} from './interfaces/index.js';
+import type { UserCreate } from './interfaces/index.js';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 
 @Injectable()
 export class UsersService {
-  constructor(
-    private readonly databaseService: DatabaseService,
-    private readonly prisma: PrismaService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async createUser(user: UserCreate) {
     try {
@@ -50,22 +42,23 @@ export class UsersService {
   }
 
   async findActiveByEmail(email: string) {
-    const { rows: currentUser } =
-      await this.databaseService.makeQuery<UserLoginAuthResponse>(
-        `
-            SELECT id, email, password_hash
-            FROM shop.users
-            WHERE email = $1
-                AND is_active = TRUE
-        `,
-        [email],
-      );
+    const currentUser = await this.prisma.client.user.findUnique({
+      where: {
+        email,
+        isActive: true,
+      },
+      select: {
+        id: true,
+        email: true,
+        passwordHash: true,
+      },
+    });
 
-    if (currentUser.length === 0) {
+    if (!currentUser) {
       throw new UnauthorizedException('Неверный email или пароль');
     }
 
-    return currentUser[0];
+    return { ...currentUser, id: currentUser.id.toString() };
   }
 
   async getCurrentUser(sessionToken?: string) {
@@ -75,32 +68,35 @@ export class UsersService {
 
     const tokenHash = createHash('sha256').update(sessionToken).digest('hex');
 
-    const { rows: currentUser } =
-      await this.databaseService.makeQuery<UserGetMeResponse>(
-        `
-        SELECT
-            u.id,
-            u.email,
-            u.role,
-            s.expires_at
-        FROM shop.users as u
-        JOIN shop.sessions as s
-            ON u.id = s.user_id
-        WHERE s.token_hash = $1
-            AND u.is_active = TRUE
-            AND s.expires_at > now()
-        `,
-        [tokenHash],
-      );
+    const currentUser = await this.prisma.client.session.findUnique({
+      where: {
+        tokenHash,
+        expiresAt: {
+          gt: new Date(Date.now()),
+        },
+        user: {
+          isActive: true,
+        },
+      },
+      select: {
+        user: {
+          select: {
+            id: true,
+            email: true,
+            role: true,
+          },
+        },
+      },
+    });
 
-    if (currentUser.length === 0) {
+    if (!currentUser) {
       throw new UnauthorizedException('');
     }
 
     return {
-      id: currentUser[0].id,
-      email: currentUser[0].email,
-      role: currentUser[0].role,
+      id: currentUser.user.id.toString(),
+      email: currentUser.user.email,
+      role: currentUser.user.role,
     };
   }
 }
