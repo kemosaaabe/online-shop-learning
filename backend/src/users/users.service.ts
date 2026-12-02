@@ -3,47 +3,44 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { DatabaseError } from 'pg';
 import { createHash } from 'node:crypto';
 import { DatabaseService } from '../database/database.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import type {
-  UserCreateResponse,
   UserCreate,
   UserLoginAuthResponse,
   UserGetMeResponse,
 } from './interfaces/index.js';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   async createUser(user: UserCreate) {
     try {
-      const { rows: createdUser } =
-        await this.databaseService.makeQuery<UserCreateResponse>(
-          `
-            WITH new_user as (
-              INSERT INTO shop.users (email, password_hash)
-              VALUES
-                ($1, $2)
-              RETURNING id, email
-            ),
-            new_cart AS (
-              INSERT INTO shop.users_carts (user_id)
-              SELECT id FROM new_user
-            )
-            SELECT id, email
-            FROM new_user
-        `,
-          [user.email, user.password_hash],
-        );
+      const createdUser = await this.prisma.client.user.create({
+        data: {
+          email: user.email,
+          passwordHash: user.password_hash,
+          userCart: {
+            create: {},
+          },
+        },
+        select: {
+          id: true,
+          email: true,
+        },
+      });
 
-      return createdUser[0];
+      return { id: createdUser.id.toString(), email: createdUser.email };
     } catch (error: unknown) {
       if (
-        error instanceof DatabaseError &&
-        error.code === '23505' &&
-        error.constraint === 'user_active_email_idx'
+        error instanceof PrismaClientKnownRequestError &&
+        error.code === 'P2002'
       ) {
         throw new ConflictException('Данный email уже занят');
       }
