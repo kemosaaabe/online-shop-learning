@@ -5,13 +5,14 @@ import { RegisterDto } from './schemas/register.schema.js';
 import { authHashOptions, sessionTtlMs } from './constants/index.js';
 import { LoginDto } from './schemas/login.schema.js';
 import { UsersService } from '../users/users.service.js';
-import { DatabaseService } from '../database/database.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 
 @Injectable()
 export class AuthService {
   constructor(
     private readonly usersService: UsersService,
-    private readonly databaseService: DatabaseService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async register(registerDto: RegisterDto) {
@@ -29,7 +30,7 @@ export class AuthService {
     const user = await this.usersService.findActiveByEmail(loginDto.email);
 
     const isPasswordCorrect = await verify(
-      user.password_hash,
+      user.passwordHash,
       loginDto.password,
     );
 
@@ -42,14 +43,13 @@ export class AuthService {
 
     const expiresAt = new Date(Date.now() + sessionTtlMs);
 
-    await this.databaseService.makeQuery(
-      `
-        INSERT INTO shop.sessions (token_hash, user_id, expires_at)
-        VALUES
-            ($1, $2, $3)  
-    `,
-      [tokenHash, user.id, expiresAt],
-    );
+    await this.prisma.client.session.create({
+      data: {
+        tokenHash,
+        userId: BigInt(user.id),
+        expiresAt,
+      },
+    });
 
     return {
       user: { id: user.id, email: user.email },
@@ -65,13 +65,22 @@ export class AuthService {
 
     const tokenHash = createHash('sha256').update(sessionToken).digest('hex');
 
-    await this.databaseService.makeQuery(
-      `
-        DELETE FROM shop.sessions
-        WHERE token_hash = $1
-    `,
-      [tokenHash],
-    );
+    try {
+      await this.prisma.client.session.delete({
+        where: {
+          tokenHash,
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        return;
+      }
+
+      throw error;
+    }
   }
 
   async getMe(sessionToken?: string) {
