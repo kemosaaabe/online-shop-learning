@@ -8,6 +8,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { AddProductDto } from './schemas/add-product.schema.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { type CartItemsGetResponse } from './interfaces/cart.interface.js';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 
 @Injectable()
 export class CartService {
@@ -98,56 +99,93 @@ export class CartService {
   ) {
     const user = await this.usersService.getCurrentUser(sessionToken);
 
-    const { rows: currentProduct } = await this.databaseService.makeQuery<{
-      stock: number;
-    }>(
-      `
-        SELECT p.stock
-        FROM shop.products as p
-        JOIN shop.cart_items as ci
-          ON ci.product_id = p.id
-        WHERE ci.cart_id = $1
-          AND ci.product_id = $2
-          AND is_active = TRUE
-    `,
-      [user.id, productId],
-    );
+    try {
+      const currentProduct = await this.prisma.client.cartItem.findUnique({
+        where: {
+          cartId_productId: {
+            cartId: BigInt(user.id),
+            productId: BigInt(productId),
+          },
+          product: {
+            isActive: true,
+          },
+        },
+        select: {
+          product: {
+            select: {
+              stock: true,
+            },
+          },
+        },
+      });
 
-    if (currentProduct.length === 0) {
-      throw new NotFoundException('Товар не найден');
+      if (!currentProduct) {
+        throw new NotFoundException('Товар не найден');
+      }
+
+      if (updateProductDto.quantity > currentProduct.product.stock) {
+        throw new ConflictException('Недостаточно товара на складе');
+      }
+
+      const cartItems = await this.prisma.client.cartItem.update({
+        where: {
+          cartId_productId: {
+            cartId: BigInt(user.id),
+            productId: BigInt(productId),
+          },
+        },
+        data: {
+          productsCount: updateProductDto.quantity,
+        },
+        select: {
+          productId: true,
+          productsCount: true,
+        },
+      });
+
+      return {
+        productId: cartItems.productId.toString(),
+        quantity: cartItems.productsCount,
+      };
+    } catch (error) {
+      if (
+        error instanceof PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        throw new ConflictException('Недостаточно товара на складе');
+      }
+
+      throw error;
     }
-
-    const { rows: cartItems } = await this.databaseService.makeQuery(
-      `
-        UPDATE shop.cart_items
-        SET products_count = $3
-        WHERE cart_id = $1
-          AND product_id = $2
-          AND $3::integer <= $4::integer
-        RETURNING product_id as "productId", products_count as quantity
-    `,
-      [user.id, productId, updateProductDto.quantity, currentProduct[0].stock],
-    );
-
-    if (cartItems.length === 0) {
-      throw new ConflictException('Недостаточно товара на складе');
-    }
-
-    return cartItems[0];
   }
 
   async deleteProductItems(productId: number, sessionToken?: string) {
     const user = await this.usersService.getCurrentUser(sessionToken);
 
-    const { rows: removedItems } = await this.databaseService.makeQuery(
-      `
-        DELETE FROM shop.cart_items
-        WHERE cart_id = $1
-          AND product_id = $2
-    `,
-      [user.id, productId],
-    );
+    try {
+      const removedItems = await this.prisma.client.cartItem.delete({
+        where: {
+          cartId_productId: {
+            cartId: BigInt(user.id),
+            productId: BigInt(productId),
+          },
+        },
+      });
 
-    return removedItems[0];
+      return {
+        cartId: removedItems.cartId.toString(),
+        productId: removedItems.productId.toString(),
+        productsCount: removedItems.productsCount,
+      };
+    } catch (error) {
+      if (
+        error instanceof PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        return;
+      }
+
+      throw error;
+    }
   }
 }
