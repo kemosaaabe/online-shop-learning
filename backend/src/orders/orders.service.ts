@@ -3,9 +3,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PoolClient } from 'pg';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
+import { Prisma } from '../generated/prisma/client.js';
 import { UsersService } from '../users/users.service.js';
-import { DatabaseService } from '../database/database.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type {
   GetUserOrdersResponse,
@@ -19,7 +19,6 @@ import { type CreateOrderDto } from './schemas/create-order.schema.js';
 export class OrdersService {
   constructor(
     public readonly usersService: UsersService,
-    public readonly databaseService: DatabaseService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -94,138 +93,144 @@ export class OrdersService {
     };
   }
 
-  async createUserOrder(createOrderDto: CreateOrderDto, sessionToken?: string) {
+  async createUserOrder(
+    createOrderDto: CreateOrderDto,
+    sessionToken?: string,
+  ): Promise<UserOrder> {
     // todo: reuse sessionToken (decorator or something else)
     const user = await this.usersService.getCurrentUser(sessionToken);
 
-    const createdUserOrder =
-      await this.databaseService.withTransaction<UserOrder>(
-        async (client: PoolClient) => {
-          await client.query(
-            `
+    const createdUserOrder = await this.prisma.client.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`
             SELECT user_id
             FROM shop.users_carts
-            WHERE user_id = $1
+            WHERE user_id = ${user.id}
             FOR UPDATE
-          `,
-            [user.id],
-          );
+          `;
 
-          const { rows: cartItems } = await client.query<UserCartItems>(
-            `
+        const cartItems: UserCartItems[] = await tx.$queryRaw`
             SELECT
               product_id as "productId",
               products_count as quantity
             FROM shop.cart_items
-            WHERE cart_id = $1
+            WHERE cart_id = ${user.id}
             ORDER BY product_id
             FOR UPDATE
-          `,
-            [user.id],
-          );
+          `;
 
-          if (cartItems.length === 0) {
-            throw new ConflictException('Корзина пуста');
-          }
+        if (cartItems.length === 0) {
+          throw new ConflictException('Корзина пуста');
+        }
 
-          const productItems: UserCartProductItem[] = [];
+        const productItems: UserCartProductItem[] = [];
 
-          for (const cartItem of cartItems) {
-            const { rows: productItem } =
-              await client.query<UserCartProductItem>(
-                `
-                UPDATE shop.products
-                SET stock = stock - $1
-                WHERE id = $2
-                  AND stock >= $1 
-                  AND is_active = TRUE
-                RETURNING id, name, price, $1 as quantity
-              `,
-                [cartItem.quantity, cartItem.productId],
-              );
+        for (const cartItem of cartItems) {
+          try {
+            const productItem = await tx.product.update({
+              where: {
+                id: cartItem.productId,
+                stock: {
+                  gte: cartItem.quantity,
+                },
+                isActive: true,
+              },
+              data: {
+                stock: {
+                  decrement: cartItem.quantity,
+                },
+              },
+              select: {
+                id: true,
+                name: true,
+                price: true,
+              },
+            });
 
-            if (productItem.length === 0) {
+            productItems.push({ ...productItem, quantity: cartItem.quantity });
+          } catch (error) {
+            if (
+              error instanceof PrismaClientKnownRequestError &&
+              error.code === 'P2025'
+            ) {
               throw new ConflictException('Товар не найден');
             }
 
-            productItems.push(productItem[0]);
+            throw error;
           }
+        }
 
-          const { rows: createdOrder } = await client.query<{ id: string }>(
-            `
-              INSERT INTO shop.orders (total_sum, address, user_id)
-              SELECT
-                sum(p.price * ci.products_count),
-                $2,
-                $1
-              FROM shop.cart_items ci
-              JOIN shop.products p
-                ON p.id = ci.product_id
-              GROUP BY ci.cart_id
-              HAVING cart_id = $1
-              RETURNING id
-            `,
-            [user.id, createOrderDto.address],
-          );
+        const totalSum = productItems.reduce(
+          (acc, productItem) =>
+            acc.plus(productItem.price.mul(productItem.quantity)),
+          Prisma.Decimal(0),
+        );
 
-          for (const productItem of productItems) {
-            await client.query(
-              `
-              INSERT INTO shop.order_items (product_id, order_id, product_count, product_name, product_cost)
-              SELECT $1, $2, $3, $4, $5
-            `,
-              [
-                productItem.id,
-                createdOrder[0].id,
-                productItem.quantity,
-                productItem.name,
-                productItem.price,
-              ],
-            );
-          }
+        const createdOrder = await tx.order.create({
+          data: {
+            address: createOrderDto.address,
+            userId: BigInt(user.id),
+            totalSum,
+          },
+        });
 
-          await client.query(
-            `
-          DELETE FROM shop.cart_items
-          WHERE cart_id = $1
-        `,
-            [user.id],
-          );
+        await tx.orderItem.createMany({
+          data: productItems.map((product) => ({
+            productId: BigInt(product.id),
+            orderId: createdOrder.id,
+            productCount: product.quantity,
+            productName: product.name,
+            productCost: product.price,
+          })),
+        });
 
-          // todo: reuse it
-          const { rows: userCreatedOrder } = await client.query<UserOrder>(
-            `
-            SELECT
-                o.id,
-                o.status,
-                o.total_sum AS "totalSum",
-                o.created_at AS "createdAt",
-                o.address,
-                COALESCE(	
-                        jsonb_agg(
-                            jsonb_build_object(
-                                'productId', oi.product_id::text,
-                                'name', oi.product_name ,
-                                'unitPrice', oi.product_cost::text,
-                                'quantity', oi.product_count
-                            )
-                            ORDER BY oi.id
-                    )	FILTER (WHERE oi.id IS NOT NULL), 
-                    '[]'::jsonb
-                ) AS items
-            FROM shop.orders o
-            LEFT JOIN shop.order_items oi
-                ON o.id = oi.order_id
-            WHERE o.id = $1
-                AND o.user_id = $2
-            GROUP BY o.id
-            `,
-            [createdOrder[0].id, user.id],
-          );
+        await tx.cartItem.deleteMany({
+          where: {
+            cartId: BigInt(user.id),
+          },
+        });
 
-          return userCreatedOrder[0];
-        },
-      );
+        // todo: reuse it
+        const userCreatedOrder = await tx.order.findUniqueOrThrow({
+          where: {
+            id: createdOrder.id,
+            userId: BigInt(user.id),
+          },
+          select: {
+            id: true,
+            status: true,
+            totalSum: true,
+            createdAt: true,
+            address: true,
+            orderItems: {
+              select: {
+                productId: true,
+                productName: true,
+                productCost: true,
+                productCount: true,
+              },
+              orderBy: [{ id: 'asc' }],
+            },
+          },
+        });
+
+        const order: UserOrder = {
+          id: userCreatedOrder.id.toString(),
+          status: userCreatedOrder.status,
+          createdAt: userCreatedOrder.createdAt,
+          address: userCreatedOrder.address,
+          totalSum: userCreatedOrder.totalSum.toFixed(2),
+          items: userCreatedOrder.orderItems.map((orderItem) => ({
+            productId: orderItem.productId.toString(),
+            name: orderItem.productName,
+            unitPrice: orderItem.productCost.toFixed(2),
+            quantity: orderItem.productCount,
+          })),
+        };
+
+        return order;
+      },
+    );
 
     return createdUserOrder;
   }

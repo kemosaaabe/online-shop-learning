@@ -1,3 +1,5 @@
+import type { Prisma } from '../../generated/prisma/client.js';
+
 export const ordersStatusesMap = {
   pending: 'pending',
   completed: 'completed',
@@ -40,13 +42,18 @@ export interface UserOrder extends GetUserOrdersResponse {
 }
 
 export interface UserCartItems {
-  productId: string;
+  productId: bigint;
   quantity: number;
 }
 
 export interface UserCartProductItem {
-  id: string;
+  id: bigint;
   name: string;
-  price: string;
+  price: Prisma.Decimal;
   quantity: number;
 }
+
+export type UserOrderRow = Omit<UserOrder, 'id' | 'totalSum'> & {
+  id: bigint;
+  totalSum: Prisma.Decimal;
+};
