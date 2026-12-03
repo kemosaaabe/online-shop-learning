@@ -1,3 +1,5 @@
+import type { Prisma } from '../../generated/prisma/client.js';
+
 export const paymentsStatusesMap = {
   waiting: 'waiting',
   succeeded: 'succeeded',
@@ -14,4 +16,9 @@ export interface Payment {
   status: PaymentStatus;
   paymentProviderId: string;
   orderId: string;
+}
+
+export interface PaymentOrderRow {
+  totalSum: Prisma.Decimal;
+  status: string;
 }
