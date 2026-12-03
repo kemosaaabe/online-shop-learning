@@ -4,17 +4,18 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { UsersService } from '../users/users.service.js';
-import { DatabaseService } from '../database/database.service.js';
 import { AddProductDto } from './schemas/add-product.schema.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { type CartItemsGetResponse } from './interfaces/cart.interface.js';
+import type {
+  CartItemRow,
+  CartItemsGetResponse,
+} from './interfaces/cart.interface.js';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/client';
 
 @Injectable()
 export class CartService {
   constructor(
     private readonly usersService: UsersService,
-    private readonly databaseService: DatabaseService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -56,40 +57,35 @@ export class CartService {
   ) {
     const user = await this.usersService.getCurrentUser(sessionToken);
 
-    const { rows: currentProduct } = await this.databaseService.makeQuery<{
-      stock: number;
-    }>(
-      `
-        SELECT stock
-        FROM shop.products
-        WHERE id = $1
-          AND is_active = TRUE
-    `,
-      [productId],
-    );
+    const currentProduct = await this.prisma.client.product.findUnique({
+      where: {
+        isActive: true,
+        id: BigInt(productId),
+      },
+    });
 
-    if (currentProduct.length === 0) {
+    if (!currentProduct) {
       throw new NotFoundException('Товар не найден');
     }
 
-    const { rows: cartItems } = await this.databaseService.makeQuery(
-      `
+    const cartItems: CartItemRow[] = await this.prisma.client.$queryRaw`
         INSERT INTO shop.cart_items AS item (cart_id, product_id, products_count)
-        SELECT $1::bigint, $2::bigint, $3::integer
-        WHERE $3::integer <= $4::integer
+        SELECT ${user.id}::bigint, ${productId}::bigint, ${addProductDto.quantity}::integer
+        WHERE ${addProductDto.quantity}::integer <= ${currentProduct.stock}::integer
         ON CONFLICT (cart_id, product_id) DO UPDATE
         SET products_count = item.products_count + EXCLUDED.products_count
-        WHERE EXCLUDED.products_count <= $4::integer - item.products_count
-        RETURNING product_id as "productId", products_count as quantity
-    `,
-      [user.id, productId, addProductDto.quantity, currentProduct[0].stock],
-    );
+        WHERE EXCLUDED.products_count <= ${currentProduct.stock}::integer - item.products_count
+        RETURNING product_id as "productId", products_count::integer as quantity
+    `;
 
     if (cartItems.length === 0) {
       throw new ConflictException('Недостаточно товара на складе');
     }
 
-    return cartItems[0];
+    return {
+      productId: cartItems[0].productId.toString(),
+      quantity: cartItems[0].quantity,
+    };
   }
 
   async updateProductItems(

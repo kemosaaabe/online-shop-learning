@@ -6,3 +6,8 @@ export interface CartItemsGetResponse {
   quantity: number;
   isActive: boolean;
 }
+
+export interface CartItemRow {
+  productId: bigint;
+  quantity: number;
+}
